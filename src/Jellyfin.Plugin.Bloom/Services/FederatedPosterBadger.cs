@@ -79,7 +79,7 @@ public sealed class FederatedPosterBadger
             return;
         }
 
-        SaveStamp(full, new BadgedStamp(info.Length, info.LastWriteTimeUtc.Ticks));
+        SaveStamp(full, new BadgedStamp(info.Length, info.LastWriteTimeUtc.Ticks, PortraitSafe: true));
     }
 
     /// <summary>
@@ -282,9 +282,11 @@ public sealed class FederatedPosterBadger
                 return false;
             }
 
+            var portraitCard = item is not Episode;
             var length = file.Length;
             var modifiedTicks = file.LastWriteTimeUtc.Ticks;
-            if (IsStamped(full, length, modifiedTicks))
+            var wide = portraitCard && PosterBadge.IsWidePoster(full);
+            if (IsStamped(full, length, modifiedTicks, requireSafePortrait: wide))
             {
                 return false;
             }
@@ -292,11 +294,11 @@ public sealed class FederatedPosterBadger
             var peerId = _catalog.PeerIdOf(item.Path);
             if (peerId is not null && HasSyncBadgeStamp(full, peerId))
             {
-                SaveStamp(full, new BadgedStamp(length, modifiedTicks, badge.Tag));
+                SaveStamp(full, new BadgedStamp(length, modifiedTicks, badge.Tag, !wide));
                 return false;
             }
 
-            if (!PosterBadge.TryApply(full, badge, _logger))
+            if (!PosterBadge.TryApply(full, badge, _logger, portraitCard))
             {
                 return false;
             }
@@ -304,7 +306,7 @@ public sealed class FederatedPosterBadger
             var updated = new FileInfo(full);
             var newTime = updated.Exists ? updated.LastWriteTimeUtc : DateTime.UtcNow;
             var newLength = updated.Exists ? updated.Length : length;
-            SaveStamp(full, new BadgedStamp(newLength, newTime.Ticks, badge.Tag));
+            SaveStamp(full, new BadgedStamp(newLength, newTime.Ticks, badge.Tag, portraitCard));
 
             info.DateModified = newTime;
             if (saveRepository)
@@ -549,14 +551,15 @@ public sealed class FederatedPosterBadger
             && kv.Value.Contains("#badge:", StringComparison.Ordinal));
     }
 
-    private bool IsStamped(string fullPath, long length, long modifiedTicks)
+    private bool IsStamped(string fullPath, long length, long modifiedTicks, bool requireSafePortrait = false)
     {
         lock (_storeLock)
         {
             var stamps = EnsureLoaded();
             return stamps.TryGetValue(fullPath, out var stamp)
                 && stamp.Length == length
-                && stamp.ModifiedTicks == modifiedTicks;
+                && stamp.ModifiedTicks == modifiedTicks
+                && (!requireSafePortrait || stamp.PortraitSafe);
         }
     }
 
@@ -647,7 +650,7 @@ public sealed class FederatedPosterBadger
         }
     }
 
-    private sealed record BadgedStamp(long Length, long ModifiedTicks, string? BadgeTag = null);
+    private sealed record BadgedStamp(long Length, long ModifiedTicks, string? BadgeTag = null, bool PortraitSafe = false);
 }
 
 /// <summary>

@@ -235,7 +235,8 @@ public sealed class OwnedIndex
 /// <param name="Kind">Image type ("Primary"...) or "sub:{index}".</param>
 /// <param name="Tag">Version tag.</param>
 /// <param name="Badge">Badge to draw on the image, if any.</param>
-public sealed record RemoteFile(string ItemId, string Kind, string Tag, BadgeSpec? Badge = null)
+/// <param name="PortraitCard">True when Jellyfin displays the image in a 2:3 portrait card.</param>
+public sealed record RemoteFile(string ItemId, string Kind, string Tag, BadgeSpec? Badge = null, bool PortraitCard = true)
 {
     /// <summary>Gets what identifies this exact file in the sync state (changes when it must be fetched again).</summary>
     public string StateTag => Badge is null ? $"{Kind}:{Tag}" : $"{Kind}:{Tag}#badge:{Badge.Tag}";
@@ -449,7 +450,11 @@ public sealed partial class MediaWriter
             }
             else if (value is RemoteFile remote)
             {
-                if (_state.Files.TryGetValue(key, out var known) && known == remote.StateTag && File.Exists(full))
+                var upToDate = _state.Files.TryGetValue(key, out var known)
+                    && File.Exists(full)
+                    && (known == remote.StateTag + ":c1"
+                        || (known == remote.StateTag && (!remote.PortraitCard || remote.Badge is null || !PosterBadge.IsWidePoster(full))));
+                if (upToDate)
                 {
                     continue;
                 }
@@ -466,14 +471,18 @@ public sealed partial class MediaWriter
                 Directory.CreateDirectory(Path.GetDirectoryName(p.Full)!);
                 if (await _download(p.File, p.Full, ct).ConfigureAwait(false))
                 {
-                    if (p.File.Badge is not null && PosterBadge.TryApply(p.Full, p.File.Badge, _logger))
+                    if (p.File.Badge is not null && PosterBadge.TryApply(p.Full, p.File.Badge, _logger, p.File.PortraitCard))
                     {
                         OnBadged?.Invoke(p.Full);
                     }
 
+                    var stateTag = p.File.Badge is not null && p.File.PortraitCard && PosterBadge.IsWidePoster(p.Full)
+                        ? p.File.StateTag + ":c1"
+                        : p.File.StateTag;
+
                     lock (_stateLock)
                     {
-                        _state.Files[_statePrefix + p.Rel] = p.File.StateTag;
+                        _state.Files[_statePrefix + p.Rel] = stateTag;
                         result.Changed = true;
                     }
                 }
@@ -718,7 +727,7 @@ public sealed partial class MediaWriter
                 desired[$"{seasonDir}/{name}.nfo"] = NfoBuilder.Episode(episode, series.Name);
                 foreach (var image in episode.Images.Where(i => i.Type == "Primary"))
                 {
-                    desired[$"{seasonDir}/{name}-thumb{SafeExt(image.Ext, ImageExtensions, ".jpg")}"] = new RemoteFile(episode.Id, image.Type, image.Tag, Badge);
+                    desired[$"{seasonDir}/{name}-thumb{SafeExt(image.Ext, ImageExtensions, ".jpg")}"] = new RemoteFile(episode.Id, image.Type, image.Tag, Badge, PortraitCard: false);
                 }
 
                 AddSubtitles(desired, episode, seasonDir, name);

@@ -298,6 +298,32 @@ public sealed class FederatedPosterBadgerTests : IDisposable
         Assert.True(DarkestBottomBlue(path) < 120, "badge should be drawn at the upright bottom");
     }
 
+    [Theory]
+    [InlineData(2044, 809)]
+    [InlineData(1280, 720)]
+    public void WidePosterPlacesBadgeInsideCenteredPortraitCrop(int width, int height)
+    {
+        var path = Path.Combine(_root, $"wide-{width}x{height}.jpg");
+        WriteUniformPoster(path, new SKColor(220, 220, 220), width, height);
+        Assert.True(PosterBadge.IsWidePoster(path));
+
+        var badge = new BadgeSpec("Simon", BadgeStyle.Glass, PosterBadge.FriendColor("028aafd7c1bdc8f6f09348642a860ee5"));
+        Assert.True(PosterBadge.TryApply(path, badge, NullLogger.Instance, portraitCard: true));
+
+        using var bitmap = SKBitmap.Decode(path);
+        var frameW = height * (2f / 3f);
+        var frameX = (width - frameW) / 2f;
+        var y = (int)Math.Round(height * 0.93);
+
+        // Outer left edge (cropped off by Jellyfin's 2:3 card) must stay untouched.
+        var leftEdgeMinBlue = Enumerable.Range(10, 60).Min(x => bitmap.GetPixel(x, y).Blue);
+        Assert.True(leftEdgeMinBlue > 190, $"badge leaked outside centered 2:3 crop (min blue {leftEdgeMinBlue})");
+
+        // Inside the centered 2:3 frame, the orange Glass pill lowers the blue channel markedly.
+        var insideCropMinBlue = Enumerable.Range((int)frameX + 10, (int)frameW / 2).Min(x => bitmap.GetPixel(x, y).Blue);
+        Assert.True(insideCropMinBlue < 120, $"badge expected inside centered 2:3 crop [{frameX}..{frameX + frameW}] (min blue {insideCropMinBlue})");
+    }
+
     private static void InjectExifOrientation(string jpegPath, ushort orientation)
     {
         var original = File.ReadAllBytes(jpegPath);
