@@ -1,3 +1,4 @@
+using System.Net;
 using System.Reflection;
 using System.Text;
 using Jellyfin.Data.Enums;
@@ -8,11 +9,15 @@ using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Querying;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -225,6 +230,50 @@ public class LibrarySourceFilterTests
         Assert.Equal("\"abc123\"", forwardedIfNoneMatch);
         Assert.Equal(StatusCodes.Status304NotModified, context.Response.StatusCode);
         Assert.Equal($"\"abc123-bloom-{LibraryFilterController.ScriptVersion}\"", context.Response.Headers.ETag.ToString());
+    }
+
+    [Fact]
+    public async Task StartupFilterInjectsScriptThroughRealStaticFilesAndCompression()
+    {
+        var webRoot = Path.Combine(Path.GetTempPath(), "bloom-web-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(webRoot);
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(webRoot, "index.html"), "<!DOCTYPE html><html><body><div id=\"reactRoot\"></div></body></html>");
+
+            var builder = WebApplication.CreateBuilder();
+            builder.WebHost.UseUrls("http://127.0.0.1:0");
+            builder.Services.AddResponseCompression();
+            builder.Services.AddSingleton<IStartupFilter, WebInjectionStartupFilter>();
+
+            await using var app = builder.Build();
+            app.UseResponseCompression();
+            app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = new PhysicalFileProvider(webRoot), RequestPath = "/web" });
+            app.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(webRoot), RequestPath = "/web" });
+            await app.StartAsync();
+
+            var address = app.Urls.First();
+            using var client = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.All });
+            client.DefaultRequestHeaders.AcceptEncoding.ParseAdd("gzip");
+            var response = await client.GetAsync(address + "/web/index.html");
+            var html = await response.Content.ReadAsStringAsync();
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Contains($"<script defer src=\"../Bloom/Web/library-filter.js?v={LibraryFilterController.ScriptVersion}\"></script></body>", html);
+
+            var etag = response.Headers.ETag?.ToString();
+            Assert.NotNull(etag);
+            Assert.Contains($"-bloom-{LibraryFilterController.ScriptVersion}", etag);
+
+            using var conditional = new HttpRequestMessage(HttpMethod.Get, address + "/web/");
+            conditional.Headers.IfNoneMatch.ParseAdd(etag);
+            var cached = await client.SendAsync(conditional);
+            Assert.Equal(HttpStatusCode.NotModified, cached.StatusCode);
+        }
+        finally
+        {
+            Directory.Delete(webRoot, true);
+        }
     }
 
     private static ActionExecutingContext CreateContext(string controller, string action)
