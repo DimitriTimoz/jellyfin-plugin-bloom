@@ -218,6 +218,18 @@ public sealed class FederatedPosterBadgerTests : IDisposable
             Name = "L.amour.est.dans.le.pre",
             Path = Path.Combine(paths.DefaultMediaRoot, "alice-id", "Movies", "L.amour.est.dans.le.pre (2005)", "movie.strm")
         };
+        var seriesNoPoster = new Series
+        {
+            Id = Guid.NewGuid(),
+            Name = "Show",
+            Path = Path.Combine(paths.DefaultMediaRoot, "alice-id", "TV", "Show")
+        };
+        var seasonNoPoster = new Season
+        {
+            Id = Guid.NewGuid(),
+            Name = "Season 1",
+            Path = Path.Combine(paths.DefaultMediaRoot, "alice-id", "TV", "Show", "Season 01")
+        };
         var episodeNoThumb = new Episode
         {
             Id = Guid.NewGuid(),
@@ -231,7 +243,7 @@ public sealed class FederatedPosterBadgerTests : IDisposable
             Path = Path.Combine(_root, "local", "movie.mkv")
         };
 
-        stub.Items = [movieNoPoster, episodeNoThumb, localNoPoster];
+        stub.Items = [movieNoPoster, seriesNoPoster, seasonNoPoster, episodeNoThumb, localNoPoster];
 
         await badger.RunAsync(CancellationToken.None);
 
@@ -245,14 +257,13 @@ public sealed class FederatedPosterBadgerTests : IDisposable
         }
         Assert.True(DarkestBottomBlue(movieImg.Path) < 40, "placeholder movie poster should carry the badge");
 
-        var epImg = episodeNoThumb.GetImageInfo(ImageType.Primary, 0);
-        Assert.NotNull(epImg);
-        Assert.True(File.Exists(epImg.Path));
-        using (var bmp = SKBitmap.Decode(epImg.Path))
-        {
-            Assert.Equal(640, bmp.Width);
-            Assert.Equal(360, bmp.Height);
-        }
+        var seriesImg = seriesNoPoster.GetImageInfo(ImageType.Primary, 0);
+        Assert.NotNull(seriesImg);
+        Assert.True(File.Exists(seriesImg.Path));
+
+        // Seasons and episodes keep Jellyfin's fallback to the show's (badged) artwork.
+        Assert.Null(seasonNoPoster.GetImageInfo(ImageType.Primary, 0));
+        Assert.Null(episodeNoThumb.GetImageInfo(ImageType.Primary, 0));
 
         Assert.Null(localNoPoster.GetImageInfo(ImageType.Primary, 0));
 
@@ -273,6 +284,29 @@ public sealed class FederatedPosterBadgerTests : IDisposable
 
         Assert.Null(movieNoPoster.GetImageInfo(ImageType.Primary, 0));
         Assert.False(File.Exists(placeholderPath));
+    }
+
+    [Fact]
+    public void BatchWritesStampsOnceAtTheEnd()
+    {
+        var (badger, _, _, paths) = CreateHarness();
+        var posters = Enumerable.Range(0, 3).Select(i => Path.Combine(_root, "media", $"poster{i}.jpg")).ToList();
+        posters.ForEach(p => WriteUniformPoster(p, new SKColor(200, 200, 200)));
+
+        using (badger.Batch())
+        {
+            posters.ForEach(badger.Record);
+            Assert.False(File.Exists(paths.BadgedPostersFile), "stamps are written when the batch ends, not per poster");
+        }
+
+        var written = File.ReadAllText(paths.BadgedPostersFile);
+        Assert.All(posters, p => Assert.Contains(Path.GetFileName(p), written, StringComparison.Ordinal));
+
+        // Outside a batch, a stamp is written right away.
+        var single = Path.Combine(_root, "media", "single.jpg");
+        WriteUniformPoster(single, new SKColor(200, 200, 200));
+        badger.Record(single);
+        Assert.Contains("single.jpg", File.ReadAllText(paths.BadgedPostersFile), StringComparison.Ordinal);
     }
 
     [Fact]

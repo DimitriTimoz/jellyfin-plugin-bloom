@@ -527,6 +527,8 @@ public sealed class SyncService : IDisposable
                 }
 
                 var items = await FetchCatalogAsync(endpoint, import.RemoteLibraryId, cancellationToken).ConfigureAwait(false);
+                // Posters the writer badges are recorded in one write at the end, not one per poster.
+                using var badgeBatch = _badger?.Batch();
                 var writer = new MediaWriter(
                     dir,
                     import.RemoteLibraryId + "/",
