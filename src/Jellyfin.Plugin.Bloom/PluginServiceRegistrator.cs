@@ -8,6 +8,7 @@ using Jellyfin.Plugin.Bloom.Services;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Plugins;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -59,6 +60,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<VersionLinker>();
         serviceCollection.AddSingleton<PeerWaker>();
         serviceCollection.AddHostedService<FederationNotifier>();
+        serviceCollection.AddSingleton<IStartupFilter, WebInjectionStartupFilter>();
 
         serviceCollection.Configure<MvcOptions>(options =>
         {
@@ -66,6 +68,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
             options.Filters.Add<FederatedDownloadFilter>();
             options.Filters.Add<FederatedTrickplayFilter>();
             options.Filters.Add<FederatedPosterBadgeFilter>();
+            options.Filters.Add<LibrarySourceFilter>();
 
             // Playing a friend's movie first wakes its server up if it sleeps when idle.
             options.Filters.Add<WakeFriendFilter>();

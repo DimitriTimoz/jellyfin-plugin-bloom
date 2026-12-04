@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.2
+
+- Friend poster badges now show reliably even when the friend's catalog had no poster:
+  - Posters that Jellyfin fetches or extracts itself (TMDB, Screen Grabber, metadata refresh, lazy remote images)
+    now receive the friend badge automatically.
+  - Items with no poster at all get a badged placeholder card instead of Jellyfin's unbadged clapperboard, and
+    the placeholder is removed if badges are turned off or real artwork arrives later.
+  - Wide poster images (such as 16:9 or panoramic stills shown in Jellyfin's 2:3 cards) place the badge inside
+    the centered 2:3 crop so it isn't cut off on the left, and EXIF-rotated posters are normalized upright before
+    drawing.
+
+## 0.4.1
+
+- In a movie or show library of Jellyfin's web client, *Filter* has a **Server** category: tick *This server* or
+  one or more friends to see only their movies and shows. Bloom adds it with a small script loaded with the web
+  client's page. In other apps, *Filter → Tags* offers *Bloom · This server* and each friend's tag, and Bloom's
+  own tags no longer clutter the web client's *Tags* list.
+
 ## 0.4.0
 
 - Invite a friend with a **link** instead of a long code: `https://your-server/Bloom/Join/…`, with a QR code and,
