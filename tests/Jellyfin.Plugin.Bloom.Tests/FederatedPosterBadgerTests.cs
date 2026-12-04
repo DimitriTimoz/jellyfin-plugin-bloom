@@ -275,6 +275,49 @@ public sealed class FederatedPosterBadgerTests : IDisposable
         Assert.False(File.Exists(placeholderPath));
     }
 
+    [Fact]
+    public void BadgesExifRotatedPosterUpright()
+    {
+        var path = Path.Combine(_root, "exif-rotated.jpg");
+        // Write 600x400 landscape JPEG with EXIF orientation 6 (RightTop -> upright is 400x600 portrait).
+        WriteUniformPoster(path, new SKColor(200, 200, 200), width: 600, height: 400);
+        InjectExifOrientation(path, 6);
+
+        using (var codec = SKCodec.Create(path))
+        {
+            Assert.NotNull(codec);
+            Assert.Equal(SKEncodedOrigin.RightTop, codec.EncodedOrigin);
+        }
+
+        var badge = new BadgeSpec("Simon", BadgeStyle.Classic, PosterBadge.FriendColor("simon"));
+        Assert.True(PosterBadge.TryApply(path, badge, NullLogger.Instance));
+
+        using var result = SKBitmap.Decode(path);
+        Assert.Equal(400, result.Width);
+        Assert.Equal(600, result.Height);
+        Assert.True(DarkestBottomBlue(path) < 120, "badge should be drawn at the upright bottom");
+    }
+
+    private static void InjectExifOrientation(string jpegPath, ushort orientation)
+    {
+        var original = File.ReadAllBytes(jpegPath);
+        // Minimal little-endian TIFF/EXIF APP1 header containing a single IFD0 Orientation tag (0x0112).
+        var app1 = new byte[]
+        {
+            0xFF, 0xE1, 0x00, 0x22, // APP1 marker + length (34 bytes)
+            (byte)'E', (byte)'x', (byte)'i', (byte)'f', 0x00, 0x00,
+            (byte)'I', (byte)'I', 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00, // TIFF LE header, IFD0 at offset 8
+            0x01, 0x00, // 1 IFD entry
+            0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, (byte)(orientation & 0xFF), (byte)(orientation >> 8), 0x00, 0x00, // Tag 0x0112 (Orientation), SHORT, count 1
+            0x00, 0x00, 0x00, 0x00 // next IFD = 0
+        };
+        var combined = new byte[original.Length + app1.Length];
+        Buffer.BlockCopy(original, 0, combined, 0, 2); // SOI (FF D8)
+        Buffer.BlockCopy(app1, 0, combined, 2, app1.Length);
+        Buffer.BlockCopy(original, 2, combined, 2 + app1.Length, original.Length - 2);
+        File.WriteAllBytes(jpegPath, combined);
+    }
+
     private (FederatedPosterBadger Badger, LibraryStub Stub, FederationStore Store, FederationPaths Paths) CreateHarness()
     {
         var paths = new FederationPaths(_root);

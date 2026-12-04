@@ -244,24 +244,14 @@ public static class PosterBadge
         SKBitmap? bitmap;
         using (var codec = SKCodec.Create(path))
         {
-            // Rotated (EXIF) images would get the badge in the wrong corner: leave them alone.
-            if (codec is null || codec.EncodedOrigin != SKEncodedOrigin.TopLeft)
+            if (codec is null)
             {
                 return false;
             }
 
-            // The file is at most 25 MB, but a small file can declare huge dimensions: decoding allocates
-            // 4 bytes per pixel, so a crafted image could exhaust memory. Real posters are far below this.
-            if ((long)codec.Info.Width * codec.Info.Height > MaxPixels)
+            bitmap = DecodeUpright(codec);
+            if (bitmap is null)
             {
-                return false;
-            }
-
-            var info = new SKImageInfo(codec.Info.Width, codec.Info.Height, SKColorType.Rgba8888, SKAlphaType.Premul);
-            bitmap = new SKBitmap(info);
-            if (codec.GetPixels(info, bitmap.GetPixels()) is not (SKCodecResult.Success or SKCodecResult.IncompleteInput))
-            {
-                bitmap.Dispose();
                 return false;
             }
         }
@@ -351,6 +341,76 @@ public static class PosterBadge
 
         File.Move(tmp, path, true);
         return true;
+    }
+
+    private static SKBitmap? DecodeUpright(SKCodec codec)
+    {
+        // The file is at most 25 MB, but a small file can declare huge dimensions: decoding allocates
+        // 4 bytes per pixel, so a crafted image could exhaust memory. Real posters are far below this.
+        if ((long)codec.Info.Width * codec.Info.Height > MaxPixels)
+        {
+            return null;
+        }
+
+        var info = new SKImageInfo(codec.Info.Width, codec.Info.Height, SKColorType.Rgba8888, SKAlphaType.Premul);
+        var raw = new SKBitmap(info);
+        if (codec.GetPixels(info, raw.GetPixels()) is not (SKCodecResult.Success or SKCodecResult.IncompleteInput))
+        {
+            raw.Dispose();
+            return null;
+        }
+
+        var origin = codec.EncodedOrigin;
+        if (origin == SKEncodedOrigin.TopLeft)
+        {
+            return raw;
+        }
+
+        var swapped = origin is SKEncodedOrigin.LeftTop or SKEncodedOrigin.RightTop or SKEncodedOrigin.RightBottom or SKEncodedOrigin.LeftBottom;
+        var uprightInfo = swapped ? new SKImageInfo(raw.Height, raw.Width, SKColorType.Rgba8888, SKAlphaType.Premul) : info;
+        var upright = new SKBitmap(uprightInfo);
+        using (raw)
+        using (var canvas = new SKCanvas(upright))
+        {
+            switch (origin)
+            {
+                case SKEncodedOrigin.TopRight:
+                    canvas.Scale(-1, 1, uprightInfo.Width / 2f, uprightInfo.Height / 2f);
+                    break;
+                case SKEncodedOrigin.BottomRight:
+                    canvas.RotateDegrees(180, uprightInfo.Width / 2f, uprightInfo.Height / 2f);
+                    break;
+                case SKEncodedOrigin.BottomLeft:
+                    canvas.Scale(1, -1, uprightInfo.Width / 2f, uprightInfo.Height / 2f);
+                    break;
+                case SKEncodedOrigin.LeftTop:
+                    canvas.Translate(uprightInfo.Width / 2f, uprightInfo.Height / 2f);
+                    canvas.RotateDegrees(90);
+                    canvas.Scale(1, -1);
+                    canvas.Translate(-raw.Width / 2f, -raw.Height / 2f);
+                    break;
+                case SKEncodedOrigin.RightTop:
+                    canvas.Translate(uprightInfo.Width / 2f, uprightInfo.Height / 2f);
+                    canvas.RotateDegrees(90);
+                    canvas.Translate(-raw.Width / 2f, -raw.Height / 2f);
+                    break;
+                case SKEncodedOrigin.RightBottom:
+                    canvas.Translate(uprightInfo.Width / 2f, uprightInfo.Height / 2f);
+                    canvas.RotateDegrees(270);
+                    canvas.Scale(1, -1);
+                    canvas.Translate(-raw.Width / 2f, -raw.Height / 2f);
+                    break;
+                case SKEncodedOrigin.LeftBottom:
+                    canvas.Translate(uprightInfo.Width / 2f, uprightInfo.Height / 2f);
+                    canvas.RotateDegrees(270);
+                    canvas.Translate(-raw.Width / 2f, -raw.Height / 2f);
+                    break;
+            }
+
+            canvas.DrawBitmap(raw, 0, 0);
+        }
+
+        return upright;
     }
 
     private static SKTypeface LoadTypeface(string name)
