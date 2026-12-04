@@ -146,6 +146,33 @@ public static class PosterBadge
     }
 
     /// <summary>
+    /// Creates a Jellyfin-style placeholder image with the friend badge drawn on it, for federated items
+    /// that have no poster of their own.
+    /// </summary>
+    /// <param name="path">Target JPEG file path.</param>
+    /// <param name="badge">What to draw.</param>
+    /// <param name="landscape">True for 16:9 episode thumbnails, false for 2:3 posters.</param>
+    /// <param name="tvIcon">True for a TV screen icon (shows/seasons), false for a clapperboard (movies/episodes).</param>
+    /// <param name="logger">Logger.</param>
+    /// <returns>Whether the image was written.</returns>
+    public static bool TryCreatePlaceholder(string path, BadgeSpec badge, bool landscape, bool tvIcon, ILogger logger)
+    {
+        try
+        {
+            return CreatePlaceholder(path, badge, landscape, tvIcon);
+        }
+        catch (Exception ex)
+        {
+            if (System.Threading.Interlocked.Exchange(ref _warned, 1) == 0)
+            {
+                logger.LogWarning(ex, "Bloom: could not create a badged placeholder at {Path}", path);
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Shortens a label to fit in the badge.
     /// </summary>
     /// <param name="label">Label.</param>
@@ -264,6 +291,66 @@ public static class PosterBadge
             File.Move(tmp, path, true);
             return true;
         }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool CreatePlaceholder(string path, BadgeSpec badge, bool landscape, bool tvIcon)
+    {
+        if (Shorten(badge.Label).Length == 0)
+        {
+            return false;
+        }
+
+        var width = landscape ? 640 : 400;
+        var height = landscape ? 360 : 600;
+        var info = new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Premul);
+        using var bitmap = new SKBitmap(info);
+        using (var canvas = new SKCanvas(bitmap))
+        {
+            using var bg = new SKPaint
+            {
+                Shader = SKShader.CreateLinearGradient(
+                    new SKPoint(0, 0),
+                    new SKPoint(0, height),
+                    [new SKColor(0x0B, 0x4A, 0x62), new SKColor(0x06, 0x2F, 0x40)],
+                    SKShaderTileMode.Clamp)
+            };
+            canvas.DrawRect(0, 0, width, height, bg);
+
+            // Match Jellyfin Web's default card icon (Material movie clapperboard or tv).
+            const string MoviePath = "M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z";
+            const string TvPath = "M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z";
+            using var iconPath = SKPath.ParseSvgPathData(tvIcon ? TvPath : MoviePath);
+            if (iconPath is not null)
+            {
+                var scale = Math.Min(width, height) * 0.28f / 24f;
+                var matrix = SKMatrix.CreateScale(scale, scale);
+                matrix.TransX = (width - (24f * scale)) / 2f;
+                matrix.TransY = (height - (24f * scale)) / 2f;
+                iconPath.Transform(matrix);
+                using var iconPaint = new SKPaint { IsAntialias = true, Color = new SKColor(0xA4, 0xC4, 0xD1, 215) };
+                canvas.DrawPath(iconPath, iconPaint);
+            }
+        }
+
+        Draw(bitmap, badge);
+
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var tmp = path + ".badge";
+        using (var image = SKImage.FromBitmap(bitmap))
+        using (var data = image.Encode(SKEncodedImageFormat.Jpeg, 90))
+        {
+            if (data is null)
+            {
+                return false;
+            }
+
+            using var output = File.Create(tmp);
+            data.SaveTo(output);
+        }
+
+        File.Move(tmp, path, true);
+        return true;
     }
 
     private static SKTypeface LoadTypeface(string name)

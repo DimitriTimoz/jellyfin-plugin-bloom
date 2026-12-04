@@ -58,6 +58,9 @@ public sealed class FederationPaths
     /// <summary>Gets the file recording posters Bloom already badged (length and mtime).</summary>
     public string BadgedPostersFile => Path.Combine(DataDir, "badged.json");
 
+    /// <summary>Gets the folder holding badged placeholder posters for federated items that have no artwork.</summary>
+    public string PlaceholderPostersDir => Path.Combine(DataDir, "placeholders");
+
     /// <summary>
     /// Gets the root where friends' items are materialized.
     /// </summary>

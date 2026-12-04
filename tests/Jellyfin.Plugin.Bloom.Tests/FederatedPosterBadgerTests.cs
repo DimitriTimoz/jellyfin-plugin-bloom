@@ -201,6 +201,80 @@ public sealed class FederatedPosterBadgerTests : IDisposable
         Assert.True(stub.ConvertedCalled);
     }
 
+    [Fact]
+    public async Task CreatesBadgedPlaceholderWhenItemHasNoPosterAndRemovesWhenDisabled()
+    {
+        var (badger, stub, store, paths) = CreateHarness();
+        store.Update(s =>
+        {
+            s.Settings.BadgePosters = true;
+            s.Settings.BadgeStyle = "classic";
+            s.Peers.Add(new PeerRecord { Id = "alice-id", Name = "Alice" });
+        });
+
+        var movieNoPoster = new Movie
+        {
+            Id = Guid.NewGuid(),
+            Name = "L.amour.est.dans.le.pre",
+            Path = Path.Combine(paths.DefaultMediaRoot, "alice-id", "Movies", "L.amour.est.dans.le.pre (2005)", "movie.strm")
+        };
+        var episodeNoThumb = new Episode
+        {
+            Id = Guid.NewGuid(),
+            Name = "Ep sans miniature",
+            Path = Path.Combine(paths.DefaultMediaRoot, "alice-id", "TV", "Show", "S01E01.strm")
+        };
+        var localNoPoster = new Movie
+        {
+            Id = Guid.NewGuid(),
+            Name = "Local Sans Poster",
+            Path = Path.Combine(_root, "local", "movie.mkv")
+        };
+
+        stub.Items = [movieNoPoster, episodeNoThumb, localNoPoster];
+
+        await badger.RunAsync(CancellationToken.None);
+
+        var movieImg = movieNoPoster.GetImageInfo(ImageType.Primary, 0);
+        Assert.NotNull(movieImg);
+        Assert.True(File.Exists(movieImg.Path));
+        using (var bmp = SKBitmap.Decode(movieImg.Path))
+        {
+            Assert.Equal(400, bmp.Width);
+            Assert.Equal(600, bmp.Height);
+        }
+        Assert.True(DarkestBottomBlue(movieImg.Path) < 40, "placeholder movie poster should carry the badge");
+
+        var epImg = episodeNoThumb.GetImageInfo(ImageType.Primary, 0);
+        Assert.NotNull(epImg);
+        Assert.True(File.Exists(epImg.Path));
+        using (var bmp = SKBitmap.Decode(epImg.Path))
+        {
+            Assert.Equal(640, bmp.Width);
+            Assert.Equal(360, bmp.Height);
+        }
+
+        Assert.Null(localNoPoster.GetImageInfo(ImageType.Primary, 0));
+
+        // Second run is a no-op.
+        stub.UpdatedIds.Clear();
+        await badger.RunAsync(CancellationToken.None);
+        Assert.Empty(stub.UpdatedIds);
+
+        // Changing badge style regenerates the placeholder.
+        store.Update(s => s.Settings.BadgeStyle = "label");
+        await badger.RunAsync(CancellationToken.None);
+        Assert.Contains(movieNoPoster.Id, stub.UpdatedIds);
+
+        // Disabling badges removes the placeholder from the item and deletes the file.
+        var placeholderPath = movieImg.Path;
+        store.Update(s => s.Settings.BadgePosters = false);
+        await badger.RunAsync(CancellationToken.None);
+
+        Assert.Null(movieNoPoster.GetImageInfo(ImageType.Primary, 0));
+        Assert.False(File.Exists(placeholderPath));
+    }
+
     private (FederatedPosterBadger Badger, LibraryStub Stub, FederationStore Store, FederationPaths Paths) CreateHarness()
     {
         var paths = new FederationPaths(_root);
