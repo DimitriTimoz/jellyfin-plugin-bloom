@@ -155,6 +155,7 @@ public class LibrarySourceFilterTests
     public void SourcesEndpointOmitsCategoryWhenOnlyOneSourceExists()
     {
         var (_, library, store) = CreateFilter();
+        store.Update(s => s.Peers.Add(new PeerRecord { Id = "alice-id", Name = "Alice" }));
         library.Items = [new Movie { Id = Guid.NewGuid(), Path = Path.Combine(Path.GetTempPath(), "local.mkv") }];
 
         var controller = CreateController(library, store);
@@ -163,6 +164,8 @@ public class LibrarySourceFilterTests
 
         Assert.Empty(payload.Sources);
         Assert.False(payload.HasOtherTags);
+        // A user who sees none of Alice's items doesn't learn her name.
+        Assert.DoesNotContain(payload.HiddenTags, t => t.Contains("Alice", StringComparison.Ordinal));
     }
 
     [Fact]

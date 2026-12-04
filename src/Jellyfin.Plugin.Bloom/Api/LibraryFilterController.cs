@@ -85,14 +85,9 @@ public class LibraryFilterController : ControllerBase
     public ActionResult<LibrarySourcesResponse> Sources([FromQuery] Guid? parentId, [FromQuery] string? includeItemTypes)
     {
         var peers = _store.Snapshot().Peers;
+        // Friends' tags are added below from what this user can see, so a user without access to a friend's
+        // items doesn't learn the friend's name.
         var hiddenTags = new HashSet<string>(SourceTags.LocalTags, StringComparer.OrdinalIgnoreCase);
-        foreach (var peer in peers)
-        {
-            foreach (var tag in SourceTags.FriendTags(peer.ShownName()))
-            {
-                hiddenTags.Add(tag);
-            }
-        }
 
         var types = ParseTypes(includeItemTypes);
         if (types.Length == 0)
@@ -186,6 +181,7 @@ public class LibraryFilterController : ControllerBase
                     continue;
                 }
 
+                hiddenTags.UnionWith(matchTags);
                 friendSources.Add(new LibrarySourceOption(
                     peerId,
                     false,

@@ -264,7 +264,10 @@
         summary.querySelector('.MuiAccordionSummary-expandIconWrapper')?.classList.remove('Mui-expanded');
         summary.querySelector('.MuiAccordionSummary-content')?.classList.remove('Mui-expanded');
 
-        const titleNode = summary.querySelector('.MuiTypography-root, p, span');
+        // The title is the Typography inside the summary's content span, not the span itself: replacing the
+        // span's text would drop the Typography and its font size.
+        const content = summary.querySelector('.MuiAccordionSummary-content');
+        const titleNode = content?.querySelector('.MuiTypography-root, p') || content;
         if (titleNode) {
             titleNode.textContent = labels.category;
         }
