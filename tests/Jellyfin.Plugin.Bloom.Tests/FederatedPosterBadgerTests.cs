@@ -1,0 +1,270 @@
+using System.Reflection;
+using Jellyfin.Plugin.Bloom.Api;
+using Jellyfin.Plugin.Bloom.Models;
+using Jellyfin.Plugin.Bloom.Services;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.Movies;
+using MediaBrowser.Controller.Entities.TV;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.Entities;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Controllers;
+using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Logging.Abstractions;
+using SkiaSharp;
+using Xunit;
+
+namespace Jellyfin.Plugin.Bloom.Tests;
+
+public sealed class FederatedPosterBadgerTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "bloom-badger-" + Guid.NewGuid().ToString("N"));
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_root))
+        {
+            Directory.Delete(_root, true);
+        }
+    }
+
+    [Fact]
+    public async Task BadgesJellyfinGeneratedPosterAndAvoidsDoubleBadging()
+    {
+        var (badger, stub, store, paths) = CreateHarness();
+        store.Update(s =>
+        {
+            s.Settings.BadgePosters = true;
+            s.Settings.BadgeStyle = "classic";
+            s.Peers.Add(new PeerRecord { Id = "alice-id", Name = "Alice" });
+        });
+
+        var metadataPoster = Path.Combine(_root, "metadata", "library", "aa", "poster.jpg");
+        WriteUniformPoster(metadataPoster, new SKColor(200, 200, 200));
+
+        var localPoster = Path.Combine(_root, "local", "poster.jpg");
+        WriteUniformPoster(localPoster, new SKColor(200, 200, 200));
+
+        var federatedMovie = new Movie
+        {
+            Id = Guid.NewGuid(),
+            Name = "No Metadata Poster",
+            Path = Path.Combine(paths.DefaultMediaRoot, "alice-id", "Movies", "No Metadata Poster", "movie.strm")
+        };
+        federatedMovie.SetImage(new ItemImageInfo { Path = metadataPoster, Type = ImageType.Primary }, 0);
+
+        var localMovie = new Movie
+        {
+            Id = Guid.NewGuid(),
+            Name = "Local Movie",
+            Path = Path.Combine(_root, "local", "movie.mkv")
+        };
+        localMovie.SetImage(new ItemImageInfo { Path = localPoster, Type = ImageType.Primary }, 0);
+
+        stub.Items = [federatedMovie, localMovie];
+
+        await new FederatedPosterBadgeTask(badger).Run(new Progress<double>(), CancellationToken.None);
+
+        Assert.True(DarkestBottomBlue(metadataPoster) < 120, "federated item's Jellyfin-generated poster should receive the badge");
+        Assert.True(DarkestBottomBlue(localPoster) > 185, "local item's poster must stay untouched");
+        Assert.Contains(federatedMovie.Id, stub.UpdatedIds);
+
+        // Second run must be a no-op (no double-badging and no redundant repository write).
+        var firstWrite = File.ReadAllBytes(metadataPoster);
+        stub.UpdatedIds.Clear();
+        await badger.RunAsync(CancellationToken.None);
+
+        Assert.Equal(firstWrite, File.ReadAllBytes(metadataPoster));
+        Assert.Empty(stub.UpdatedIds);
+
+        // If Jellyfin replaces the image file later (e.g. metadata refresh), it gets badged again.
+        WriteUniformPoster(metadataPoster, new SKColor(190, 190, 190));
+        await badger.RunAsync(CancellationToken.None);
+
+        Assert.True(DarkestBottomBlue(metadataPoster) < 120, "refreshed poster should receive the badge again");
+        Assert.Contains(federatedMovie.Id, stub.UpdatedIds);
+    }
+
+    [Fact]
+    public async Task RespectsExistingSyncBadgeStampAndOwnedSeriesRule()
+    {
+        var (badger, stub, store, paths) = CreateHarness();
+        store.Update(s =>
+        {
+            s.Settings.BadgePosters = true;
+            s.Settings.BadgeStyle = "classic";
+            s.Peers.Add(new PeerRecord { Id = "alice-id", Name = "Alice" });
+        });
+
+        var preBadged = Path.Combine(paths.DefaultMediaRoot, "alice-id", "lib1", "Movie (2020)", "poster.jpg");
+        WriteUniformPoster(preBadged, new SKColor(200, 200, 200));
+        store.SaveSyncState("alice-id", new PeerSyncState
+        {
+            Files = { ["remote-lib/Movie (2020)/poster.jpg"] = "Primary:tag#badge:Alice:classic:0" }
+        });
+
+        var alreadyBadgedMovie = new Movie
+        {
+            Id = Guid.NewGuid(),
+            Name = "Already Badged",
+            Path = Path.Combine(paths.DefaultMediaRoot, "alice-id", "lib1", "Movie (2020)", "movie.strm")
+        };
+        alreadyBadgedMovie.SetImage(new ItemImageInfo { Path = preBadged, Type = ImageType.Primary }, 0);
+
+        var ownedSeriesPoster = Path.Combine(_root, "metadata", "series-poster.jpg");
+        WriteUniformPoster(ownedSeriesPoster, new SKColor(200, 200, 200));
+        var fedSeries = new Series
+        {
+            Id = Guid.NewGuid(),
+            Name = "Shared Show",
+            Path = Path.Combine(paths.DefaultMediaRoot, "alice-id", "tv", "Shared Show"),
+            ProviderIds = new Dictionary<string, string> { ["Tmdb"] = "555" }
+        };
+        fedSeries.SetImage(new ItemImageInfo { Path = ownedSeriesPoster, Type = ImageType.Primary }, 0);
+
+        var localSeries = new Series
+        {
+            Id = Guid.NewGuid(),
+            Name = "Shared Show",
+            Path = Path.Combine(_root, "local-tv", "Shared Show"),
+            ProviderIds = new Dictionary<string, string> { ["Tmdb"] = "555" }
+        };
+
+        var episodeThumb = Path.Combine(_root, "metadata", "ep-thumb.jpg");
+        WriteUniformPoster(episodeThumb, new SKColor(200, 200, 200), 640, 360);
+        var fedEpisode = new Episode
+        {
+            Id = Guid.NewGuid(),
+            Name = "Ep 1",
+            SeriesId = fedSeries.Id,
+            Path = Path.Combine(paths.DefaultMediaRoot, "alice-id", "tv", "Shared Show", "S01E01.strm")
+        };
+        fedEpisode.SetImage(new ItemImageInfo { Path = episodeThumb, Type = ImageType.Primary }, 0);
+
+        stub.Items = [alreadyBadgedMovie, fedSeries, localSeries, fedEpisode];
+
+        await badger.RunAsync(CancellationToken.None);
+
+        Assert.True(DarkestBottomBlue(preBadged) > 185, "file with existing #badge: sync stamp must not be drawn over");
+        Assert.True(DarkestBottomBlue(ownedSeriesPoster) > 185, "series owned locally must not receive a friend badge");
+        Assert.True(DarkestBottomBlue(episodeThumb, 320, 360) < 120, "federated episode thumbnail must still be badged");
+    }
+
+    [Fact]
+    public async Task FilterMaterializesRemotePrimaryImageAndBadgesBeforeServing()
+    {
+        var (badger, stub, store, paths) = CreateHarness();
+        store.Update(s =>
+        {
+            s.Settings.BadgePosters = true;
+            s.Settings.BadgeStyle = "classic";
+            s.Peers.Add(new PeerRecord { Id = "alice-id", Name = "Alice" });
+        });
+
+        var downloadedPoster = Path.Combine(_root, "metadata", "converted-poster.jpg");
+        WriteUniformPoster(downloadedPoster, new SKColor(200, 200, 200));
+
+        var movie = new Movie
+        {
+            Id = Guid.NewGuid(),
+            Name = "Lazy Remote Poster",
+            Path = Path.Combine(paths.DefaultMediaRoot, "alice-id", "Movies", "Lazy", "movie.strm")
+        };
+        movie.SetImage(new ItemImageInfo { Path = "https://image.tmdb.org/t/p/original/abc.jpg", Type = ImageType.Primary }, 0);
+        stub.Items = [movie];
+        stub.ConvertedPath = downloadedPoster;
+
+        var filter = new FederatedPosterBadgeFilter(badger);
+        var context = new ActionExecutingContext(
+            new ActionContext(new DefaultHttpContext(), new RouteData(), new ControllerActionDescriptor
+            {
+                ControllerName = "Image",
+                ActionName = "GetItemImage"
+            }),
+            [],
+            new Dictionary<string, object?>
+            {
+                ["itemId"] = movie.Id,
+                ["imageType"] = ImageType.Primary,
+                ["imageIndex"] = 0
+            },
+            new object());
+
+        await filter.OnActionExecutionAsync(context, () =>
+        {
+            Assert.True(DarkestBottomBlue(downloadedPoster) < 120, "badge must be applied before ImageController serves the image");
+            return Task.FromResult(new ActionExecutedContext(context, [], context.Controller));
+        });
+
+        Assert.True(stub.ConvertedCalled);
+    }
+
+    private (FederatedPosterBadger Badger, LibraryStub Stub, FederationStore Store, FederationPaths Paths) CreateHarness()
+    {
+        var paths = new FederationPaths(_root);
+        var store = new FederationStore(paths, null, NullLogger<FederationStore>.Instance);
+        var library = DispatchProxy.Create<ILibraryManager, LibraryStub>();
+        var stub = (LibraryStub)library;
+        var catalog = new CatalogService(library, store, null!, NullLogger<CatalogService>.Instance);
+        var badger = new FederatedPosterBadger(library, catalog, store, paths, NullLogger<FederatedPosterBadger>.Instance);
+        return (badger, stub, store, paths);
+    }
+
+    private static void WriteUniformPoster(string path, SKColor color, int width = 400, int height = 600)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        using var bitmap = new SKBitmap(width, height);
+        using (var canvas = new SKCanvas(bitmap))
+        {
+            canvas.Clear(color);
+        }
+
+        using var image = SKImage.FromBitmap(bitmap);
+        using var data = image.Encode(SKEncodedImageFormat.Jpeg, 95);
+        using var output = File.Create(path);
+        data.SaveTo(output);
+    }
+
+    private static byte DarkestBottomBlue(string path, int xEnd = 300, int height = 600)
+    {
+        using var bitmap = SKBitmap.Decode(path);
+        var y = (int)Math.Round(height * 0.92);
+        return Enumerable.Range(xEnd / 3, xEnd - (xEnd / 3)).Min(x => bitmap.GetPixel(x, y).Blue);
+    }
+
+    public class LibraryStub : DispatchProxy
+    {
+        public IReadOnlyList<BaseItem> Items { get; set; } = [];
+
+        public List<Guid> UpdatedIds { get; } = [];
+
+        public string? ConvertedPath { get; set; }
+
+        public bool ConvertedCalled { get; private set; }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            switch (targetMethod?.Name)
+            {
+                case nameof(ILibraryManager.GetItemList):
+                    return Items;
+                case nameof(ILibraryManager.GetItemById):
+                    var id = (Guid)args![0]!;
+                    return Items.FirstOrDefault(i => i.Id == id);
+                case nameof(ILibraryManager.UpdateItemAsync):
+                    UpdatedIds.Add(((BaseItem)args![0]!).Id);
+                    return Task.CompletedTask;
+                case nameof(ILibraryManager.ConvertImageToLocal):
+                    ConvertedCalled = true;
+                    var item = (BaseItem)args![0]!;
+                    var converted = new ItemImageInfo { Path = ConvertedPath!, Type = ImageType.Primary };
+                    item.SetImage(converted, 0);
+                    return Task.FromResult(converted);
+                default:
+                    throw new NotSupportedException(targetMethod?.Name);
+            }
+        }
+    }
+}

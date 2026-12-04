@@ -55,6 +55,9 @@ public sealed class FederationPaths
     /// <summary>Gets the file recording what Bloom changed in Radarr and Sonarr.</summary>
     public string ArrBookFile => Path.Combine(DataDir, "arr.json");
 
+    /// <summary>Gets the file recording posters Bloom already badged (length and mtime).</summary>
+    public string BadgedPostersFile => Path.Combine(DataDir, "badged.json");
+
     /// <summary>
     /// Gets the root where friends' items are materialized.
     /// </summary>

@@ -313,6 +313,11 @@ public sealed partial class MediaWriter
     public bool OfferVersions { get; init; }
 
     /// <summary>
+    /// Gets an optional callback invoked with the full path of each poster badged by this writer.
+    /// </summary>
+    public Action<string>? OnBadged { get; init; }
+
+    /// <summary>
     /// Names a friend's version of a movie, as shown in the version picker: "Alice 4K HDR".
     /// </summary>
     /// <param name="peerName">Friend name.</param>
@@ -461,9 +466,9 @@ public sealed partial class MediaWriter
                 Directory.CreateDirectory(Path.GetDirectoryName(p.Full)!);
                 if (await _download(p.File, p.Full, ct).ConfigureAwait(false))
                 {
-                    if (p.File.Badge is not null)
+                    if (p.File.Badge is not null && PosterBadge.TryApply(p.Full, p.File.Badge, _logger))
                     {
-                        PosterBadge.TryApply(p.Full, p.File.Badge, _logger);
+                        OnBadged?.Invoke(p.Full);
                     }
 
                     lock (_stateLock)

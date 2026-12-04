@@ -55,6 +55,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
             });
         serviceCollection.AddSingleton<FriendVideoInfo>();
         serviceCollection.AddSingleton<FriendTrickplay>();
+        serviceCollection.AddSingleton<FederatedPosterBadger>();
         serviceCollection.AddSingleton<VersionLinker>();
         serviceCollection.AddSingleton<PeerWaker>();
         serviceCollection.AddHostedService<FederationNotifier>();
@@ -64,6 +65,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
             // "Download" of a friend's movie returns the video (relayed), not our .strm file.
             options.Filters.Add<FederatedDownloadFilter>();
             options.Filters.Add<FederatedTrickplayFilter>();
+            options.Filters.Add<FederatedPosterBadgeFilter>();
 
             // Playing a friend's movie first wakes its server up if it sleeps when idle.
             options.Filters.Add<WakeFriendFilter>();
